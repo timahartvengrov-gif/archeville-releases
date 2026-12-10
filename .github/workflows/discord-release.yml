@@ -1,0 +1,54 @@
+name: Announce Archeville releases in Discord
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  announce:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post the release notes
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.error, urllib.request
+          from urllib.parse import urlsplit
+          hook = os.environ.get("DISCORD_WEBHOOK", "").strip()
+          if not hook:
+              sys.exit("Discord webhook is not configured.")
+          u = urlsplit(hook)
+          if (u.scheme, u.netloc, u.query, u.fragment) != ("https", "discord.com", "", "") or not re.fullmatch(r"/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", u.path):
+              sys.exit("DISCORD_WEBHOOK must be the standard discord.com webhook HTTPS URL.")
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              release = json.load(file)["release"]
+          title = str(release.get("name") or release["tag_name"])[:256]
+          notes = str(release.get("body") or "Опис змін є на сторінці релізу.").strip()
+          if len(notes) > 1600:
+              notes = notes[:1599].rstrip() + "…"
+          body = {
+              "allowed_mentions": {"parse": []},
+              "embeds": [{
+                  "title": title,
+                  "description": notes,
+                  "url": release["html_url"],
+                  "color": 0x55CDB9,
+              }],
+          }
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          req = urllib.request.Request(hook + "?wait=true", data=json.dumps(body).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "Archeville-Release-Notifier/1.0"}, method="POST")
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as res:
+                  print(f"Discord accepted the announcement (HTTP {res.status}).")
+          except urllib.error.HTTPError as error:
+              sys.exit(f"Discord rejected the announcement (HTTP {error.code}).")
+          except (OSError, ValueError):
+              sys.exit("Could not reach Discord. Check that the webhook is active.")
+          PY
